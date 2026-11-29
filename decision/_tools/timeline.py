@@ -326,16 +326,6 @@ def render_week(n: int, info: dict, existing_names: list) -> str:
         if hand.get("next"):
             lines += ["", "## 下周会用到这周的", "", hand["next"]]
 
-    lines += [
-        "",
-        "## 记录",
-        "",
-        "| 项 | 计划 | 实际 |",
-        "| --- | --- | --- |",
-        f"| 工时 | {hstr}h | |",
-        "| 卡点 | — | |",
-        "",
-    ]
     return "\n".join(lines)
 
 
@@ -388,7 +378,8 @@ def _ensure_week(weeks: dict, n: int, dry: bool, force: bool = False) -> None:
         if not force:
             print(f"[已存在] {p.name}（不覆盖；要重写加 --force）")
             return
-        for line in read_text(p).splitlines():
+        old_text = read_text(p)
+        for line in old_text.splitlines():
             if TASK_LINE.match(line):
                 old_done[_task_body(line)] = line.lstrip()[3] in "xX"
         backup(p)

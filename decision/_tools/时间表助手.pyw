@@ -473,8 +473,9 @@ class App:
             self.tree.insert("", "end", iid=str(n),
                              values=(f"W{n:02d}", rng, pct), tags=tags)
         if self.current_n:
-            # 列表还没布局完时 see() 会算错，等一拍再定位
-            self.root.after_idle(lambda n=self.current_n: self.tree.see(str(n)))
+            # 窗口还没 map 时 see() 会算错行高，after_idle 也未必躲得开，
+            # 用 after 再兜一次，确保列表真的滚到当前周。
+            self.root.after(400, lambda n=self.current_n: self._see_week(n))
         tc = date.today()
         d_stop = (STOP_DATE - tc).days
         d_exam = (EXAM_DATE - tc).days
@@ -508,9 +509,15 @@ class App:
             self._suppress_pick = True
             self.tree.selection_set(str(n))
             self.tree.focus(str(n))
-            self.tree.see(str(n))
+            self._see_week(n)
             self.root.after_idle(self._release_pick)
         self.render()
+
+    def _see_week(self, n: int) -> None:
+        """把左侧列表滚到第 n 周（`see()` 在未 map 的树上会算错行高，故单独包一层）。"""
+        if not self.tree.winfo_exists() or not self.tree.exists(str(n)):
+            return
+        self.tree.see(str(n))
 
     def _release_pick(self) -> None:
         self._suppress_pick = False
@@ -587,6 +594,8 @@ class App:
 
         self.update_progress()
         self.root.after_idle(self._sync_scroll)
+        # 换周时内容整体重建，视图必须回到顶部，否则会停在上一周的滚动位置
+        self.canvas.yview_moveto(0)
 
     def update_progress(self) -> None:
         w = self.week
