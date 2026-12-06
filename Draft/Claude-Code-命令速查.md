@@ -22,7 +22,11 @@ claude --fork-session -r <id>   # 恢复但开新会话，原会话不动
 claude -n "支付模块重构"        # 给会话起名
 claude --add-dir ../backend     # 额外授权一个目录
 ```
-
+%%
+@AI
+登录重构是指什么，恢复是指恢复什么
+额外授权目录是指什么
+%%
 ### 2. 模型与成本
 
 ```bash
