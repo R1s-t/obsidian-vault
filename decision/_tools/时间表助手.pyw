@@ -102,6 +102,23 @@ def enable_dpi_awareness() -> None:
         pass
 
 
+def enable_composited(root) -> None:
+    """让 Windows 对整窗做双缓冲合成，消除拉伸/最大化时的逐帧重绘闪烁。"""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        GWL_EXSTYLE = -20
+        WS_EX_COMPOSITED = 0x02000000
+        hwnd = root.winfo_id()
+        for h in {hwnd, user32.GetParent(hwnd)}:
+            if not h:
+                continue
+            style = user32.GetWindowLongW(h, GWL_EXSTYLE)
+            user32.SetWindowLongW(h, GWL_EXSTYLE, style | WS_EX_COMPOSITED)
+    except Exception:
+        pass
+
+
 def state_path() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     return Path(base) / "TimetableHelper" / "ui.json"
@@ -1385,6 +1402,8 @@ def main() -> None:
         app.restore_window_state()
     except Exception:
         pass
+    root.update()
+    enable_composited(root)
     root.mainloop()
 
 
