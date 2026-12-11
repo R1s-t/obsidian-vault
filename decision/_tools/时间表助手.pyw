@@ -655,8 +655,8 @@ class App:
     def _buildup_ui(self) -> None:
         r = self.root
         r.title("时间表助手 · 2026-2028")
-        r.geometry("1100x650")
-        r.minsize(860, 560)
+        r.geometry(f"{px(1100)}x{px(650)}")
+        r.minsize(px(860), px(560))
         r.configure(bg=BG)
 
         style = ttk.Style()
