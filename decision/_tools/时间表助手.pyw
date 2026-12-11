@@ -243,6 +243,142 @@ class WeekFile:
         return True, p.name
 
 
+# ------------------------------------------------------------------ 自绘组件
+
+def _round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list:
+    """平滑多边形近似圆角矩形（Tk 没有 border-radius）。"""
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r,
+        x2, y2, x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r,
+        x1, y1 + r, x1, y1,
+    ]
+
+
+class RoundedBox(tk.Frame):
+    """Canvas 画的圆角容器，内容放 .body。
+
+    Tk 没有透明通道：body 比外框内缩 r 像素、底色与外框一致，圆角露在
+    外面那一圈同色区域里，合起来就是一张圆角卡片。
+    """
+
+    def __init__(self, parent, radius=TOK["radius_card"], fill=BG2,
+                 border=None, **kw):
+        outer = parent.cget("bg")
+        super().__init__(parent, bg=outer, **kw)
+        self.radius = px(radius)
+        self.fill = fill
+        self.border = border
+        self.canvas = tk.Canvas(self, bg=outer, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.body = tk.Frame(self.canvas, bg=fill)
+        self._win = self.canvas.create_window(
+            self.radius, self.radius, window=self.body, anchor="nw")
+        self.canvas.bind("<Configure>", self._on_resize)
+
+    def _on_resize(self, e) -> None:
+        r = max(0, min(self.radius, e.width // 2, e.height // 2))
+        self.canvas.delete("shape")
+        self.canvas.create_polygon(
+            _round_points(0, 0, e.width - 1, e.height - 1, r),
+            smooth=True, splinesteps=36, fill=self.fill,
+            outline=self.border or self.fill, width=1, tags="shape")
+        self.canvas.tag_lower("shape")
+        self.canvas.coords(self._win, r, r)
+        self.canvas.itemconfigure(self._win,
+                                  width=max(1, e.width - 2 * r),
+                                  height=max(1, e.height - 2 * r))
+
+
+class CheckDot(tk.Canvas):
+    """圆形勾选：未完成是空圆，完成是深绿实心加白勾。set() 不触发回调。"""
+
+    def __init__(self, parent, size: int = 14, bg: str = BG2, command=None):
+        super().__init__(parent, width=size, height=size, bg=bg,
+                         highlightthickness=0, bd=0, cursor="hand2")
+        self.size = size
+        self.command = command
+        self._on = False
+        self._draw()
+        self.bind("<Button-1>", self._clicked)
+
+    def _draw(self) -> None:
+        self.delete("all")
+        s = self.size
+        pad = max(1, s / 12)
+        if self._on:
+            self.create_oval(pad, pad, s - pad, s - pad, fill=ACCENT,
+                             outline=ACCENT)
+            self.create_line(s * 0.28, s * 0.52, s * 0.44, s * 0.68,
+                             s * 0.72, s * 0.34, fill="white",
+                             width=max(2, int(s * 0.12)), capstyle="round",
+                             joinstyle="round")
+        else:
+            self.create_oval(pad, pad, s - pad, s - pad, fill=self.cget("bg"),
+                             outline="#c7c7cc")
+
+    def get(self) -> bool:
+        return self._on
+
+    def set(self, done: bool) -> None:
+        done = bool(done)
+        if done == self._on:
+            return
+        self._on = done
+        self._draw()
+
+    def toggle(self) -> None:
+        self.set(not self._on)
+        if self.command:
+            self.command()
+
+    def _clicked(self, _e=None) -> None:
+        self.toggle()
+
+
+class ThinBar(tk.Canvas):
+    """5px 圆角进度条。"""
+
+    def __init__(self, parent, height: int = 5, bg: str = BG2,
+                 color: str = ACCENT, track: str = "#ececf0", **kw):
+        super().__init__(parent, height=height, bg=bg,
+                         highlightthickness=0, bd=0, **kw)
+        self.height = height
+        self.color = color
+        self.track = track
+        self._value = 0.0
+        self._max = 100.0
+        self.bind("<Configure>", lambda e: self._draw())
+
+    @property
+    def value(self) -> float:
+        return self._value
+
+    def set(self, value: float, maximum: float = 100.0) -> None:
+        self._max = float(maximum) if maximum else 100.0
+        self._value = max(0.0, min(float(value), self._max))
+        self._draw()
+
+    def _bar(self, x0: float, x1: float, color: str) -> None:
+        h = self.height
+        if x1 - x0 < 1:
+            return
+        if x1 - x0 < h:
+            self.create_rectangle(x0, 0, x1, h, fill=color, outline="")
+            return
+        self.create_oval(x0, 0, x0 + h, h, fill=color, outline="")
+        self.create_oval(x1 - h, 0, x1, h, fill=color, outline="")
+        self.create_rectangle(x0 + h / 2, 0, x1 - h / 2, h,
+                              fill=color, outline="")
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width() or 1
+        self._bar(0, w, self.track)
+        filled = w * (self._value / self._max if self._max else 0.0)
+        if filled > 0:
+            self._bar(0, min(w, filled), self.color)
+
+
 # ------------------------------------------------------------------ 界面层
 
 class App:

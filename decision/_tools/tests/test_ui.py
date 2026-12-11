@@ -3,6 +3,7 @@ import importlib.util
 import pathlib
 import sys
 import tempfile
+import tkinter as tk
 import unittest
 
 TOOLS = pathlib.Path(__file__).resolve().parents[1]
@@ -56,6 +57,50 @@ class TokenTests(unittest.TestCase):
     def test_load_geometry_missing_is_none(self):
         self.assertIsNone(
             mod.load_geometry(pathlib.Path(tempfile.gettempdir()) / "no_such_ui.json"))
+
+
+class TkCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        try:
+            cls.root = tk.Tk()
+            cls.root.withdraw()
+        except tk.TclError:
+            raise unittest.SkipTest("Tk unavailable")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+
+
+class PrimitiveTests(TkCase):
+    def test_checkdot_toggle_calls_command_once(self):
+        calls = []
+        d = mod.CheckDot(self.root, command=lambda: calls.append(len(calls)))
+        self.assertFalse(d.get())
+        d.toggle()
+        self.assertTrue(d.get())
+        self.assertEqual(calls, [0])
+
+    def test_checkdot_set_is_idempotent(self):
+        calls = []
+        d = mod.CheckDot(self.root, command=lambda: calls.append(1))
+        d.set(True)
+        d.set(True)
+        self.assertTrue(d.get())
+        self.assertEqual(calls, [])
+
+    def test_thinbar_clamps_value(self):
+        b = mod.ThinBar(self.root)
+        b.set(150)
+        self.assertEqual(b.value, 100.0)
+        b.set(-5)
+        self.assertEqual(b.value, 0.0)
+
+    def test_rounded_box_has_body(self):
+        box = mod.RoundedBox(self.root, radius=mod.TOK["radius_card"])
+        self.assertIsInstance(box.body, tk.Frame)
+        self.assertTrue(box.winfo_exists())
 
 
 if __name__ == "__main__":
