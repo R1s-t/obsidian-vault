@@ -116,6 +116,15 @@ class PrimitiveTests(TkCase):
         box = mod.RoundedBox(self.root, radius=8, height=mod.px(78))
         self.assertEqual(box.body_rect(100, 76), (8, 0, 84, 76))
 
+    def test_rounded_box_reuses_shape_item_on_resize(self):
+        box = mod.RoundedBox(self.root, radius=8, height=mod.px(78))
+        box.apply_geometry(100, 78)
+        first = box._shape
+        self.assertIsNotNone(first)
+        box.apply_geometry(300, 200)
+        self.assertEqual(box._shape, first)   # 同一个 item，不删不建
+        self.assertEqual(box.canvas.coords(first)[:2], [8.0, 0.0])
+
     def test_card_body_fits_its_content(self):
         card = mod.RoundedBox(self.root, radius=8, fill="#e8f5ee",
                               height=mod.px(mod.TOK["card_h"]))

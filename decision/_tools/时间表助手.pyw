@@ -299,6 +299,10 @@ class RoundedBox(tk.Frame):
         self.body = tk.Frame(self.canvas, bg=fill)
         self._win = self.canvas.create_window(
             self.radius, self.radius, window=self.body, anchor="nw")
+        self._shape = None
+        self._geo_job = None
+        self._pending = (0, 0)
+        self._body_pos = (0, 0, 0, 0)
         self.canvas.bind("<Configure>", self._on_resize)
 
     def body_rect(self, width: int, height: int) -> tuple[int, int, int, int]:
@@ -311,16 +315,38 @@ class RoundedBox(tk.Frame):
         return r, 0, max(1, width - 2 * r), max(1, height)
 
     def _on_resize(self, e) -> None:
-        r = max(0, min(self.radius, e.width // 2, e.height // 2))
-        self.canvas.delete("shape")
-        self.canvas.create_polygon(
-            _round_points(0, 0, e.width - 1, e.height - 1, r),
-            smooth=True, splinesteps=36, fill=self.fill,
-            outline=self.border or self.fill, width=1, tags="shape")
-        self.canvas.tag_lower("shape")
-        x, y, w, h = self.body_rect(e.width, e.height)
-        self.canvas.coords(self._win, x, y)
-        self.canvas.itemconfigure(self._win, width=w, height=h)
+        self._pending = (e.width, e.height)
+        if self._shape is None:
+            self.apply_geometry(e.width, e.height)
+            return
+        # 拖拽/最大化时每帧都重画会闪：只在停下来后按最终尺寸画一次
+        if self._geo_job:
+            try:
+                self.after_cancel(self._geo_job)
+            except Exception:
+                pass
+        self._geo_job = self.after(35, self._apply_pending)
+
+    def _apply_pending(self) -> None:
+        self._geo_job = None
+        self.apply_geometry(*self._pending)
+
+    def apply_geometry(self, width: int, height: int) -> None:
+        """按给定尺寸重画圆角与 body；图形项只改坐标，不删了重建。"""
+        r = max(0, min(self.radius, width // 2, height // 2))
+        pts = _round_points(0, 0, width - 1, height - 1, r)
+        if self._shape is None:
+            self._shape = self.canvas.create_polygon(
+                pts, smooth=True, splinesteps=36, fill=self.fill,
+                outline=self.border or self.fill, width=1)
+            self.canvas.tag_lower(self._shape)
+        else:
+            self.canvas.coords(self._shape, *pts)
+        x, y, w, h = self.body_rect(width, height)
+        if (x, y, w, h) != self._body_pos:
+            self._body_pos = (x, y, w, h)
+            self.canvas.coords(self._win, x, y)
+            self.canvas.itemconfigure(self._win, width=w, height=h)
 
 
 class CheckDot(tk.Canvas):
@@ -810,12 +836,9 @@ class App:
             tag.pack(fill="x", padx=px(14), pady=(0, px(4)))
             self.cards[key] = (num, tag)
 
-        self.sect_goal = tk.Label(head, text="本周主线", font=FONT_LABEL, bg=BG2,
-                                  fg=INK3, anchor="w")
-        self.sect_goal.pack(fill="x", pady=(px(12), px(2)))
         self.h_main = tk.Label(head, text="", font=FONT, bg=BG2, fg=INK2,
                                anchor="w", justify="left", wraplength=px(620))
-        self.h_main.pack(fill="x")
+        self.h_main.pack(fill="x", pady=(px(12), 0))
         self.sect_tasks = tk.Label(head, text="任务", font=FONT_LABEL, bg=BG2,
                                    fg=INK3, anchor="w")
         self.sect_tasks.pack(fill="x", pady=(px(10), 0))
@@ -837,6 +860,8 @@ class App:
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind_all(seq, self._on_wheel, add="+")
         self._scroll_need = False
+        self._inner_w = -1
+        self._wrap_job = None
         self.task_rows: list[TaskRow] = []
 
         # 底部进度（累计数字在上面的指标卡里，这里只留本周一行）
@@ -897,7 +922,9 @@ class App:
 
     # ---------------- 滚动
     def _on_canvas_resize(self, e) -> None:
-        self.canvas.itemconfigure(self._win, width=e.width)
+        if self._inner_w != e.width:
+            self._inner_w = e.width
+            self.canvas.itemconfigure(self._win, width=e.width)
         self._sync_scroll()
 
     def _sync_scroll(self) -> None:
@@ -916,13 +943,23 @@ class App:
                 self.canvas.yview_moveto(0)
         self.canvas.configure(
             scrollregion=(0, 0, self.canvas.winfo_width(), need if taller else have))
-        # 任务文字的换行宽度跟着窗口走（留出勾选框与滚动条的余量）
+        # 换行宽度跟着窗口走，但去抖：拖拽时每帧重排会让文字一直抖
+        if self._wrap_job:
+            try:
+                self.root.after_cancel(self._wrap_job)
+            except Exception:
+                pass
+        self._wrap_job = self.root.after(60, self._apply_wraplength)
+
+    def _apply_wraplength(self) -> None:
+        self._wrap_job = None
+        if not self.canvas.winfo_exists():
+            return
         wrap = max(px(260), self.canvas.winfo_width()
-                   - (px(116) if taller else px(96)))
+                   - (px(116) if self._scroll_need else px(96)))
         for row in getattr(self, "task_rows", []):
             if int(row.lbl.cget("wraplength")) != wrap:
                 row.lbl.configure(wraplength=wrap)
-        # 上周主线那段说明也跟着走
         hm = max(px(320), self.canvas.winfo_width() - px(8))
         if int(self.h_main.cget("wraplength")) != hm:
             self.h_main.configure(wraplength=hm)
