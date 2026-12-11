@@ -37,11 +37,11 @@ FONT = ("Microsoft YaHei UI", 10)
 FONT_B = ("Microsoft YaHei UI", 10, "bold")
 FONT_T = ("Microsoft YaHei UI", 18)          # 大标题：大 + 细字重，不用 bold
 FONT_H = ("Microsoft YaHei UI", 15)          # 右侧周标题
-FONT_NUM = ("Microsoft YaHei UI", 17, "bold")  # 统计数字
+FONT_NUM = ("Microsoft YaHei UI", 18, "bold")  # 统计数字
 FONT_S = ("Microsoft YaHei UI", 9)
 FONT_XS = ("Microsoft YaHei UI", 9)
 FONT_META = ("Microsoft YaHei UI", 9)
-FONT_LABEL = ("Microsoft YaHei UI", 9)
+FONT_LABEL = ("Microsoft YaHei UI", 11)
 
 TASK_LINE_RE = re.compile(r"^(\s*)- \[( |x|X)\] (.+)$")
 BOXED = re.compile(r"^(\s*)- \[( |x|X)\] (.*)$")
@@ -70,7 +70,7 @@ WEEKDAY = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 TOK = {
     "gap4": 4, "gap8": 8, "gap12": 12, "gap16": 16, "gap24": 24, "gap32": 32,
     "radius_card": 10, "radius_btn": 6,
-    "row_week": 26, "row_task": 30,
+    "row_week": 26, "row_task": 30, "card_h": 78,
 }
 
 _SCALE = 1.0
@@ -146,6 +146,10 @@ def clamp_geometry(geom: str, sw: int, sh: int,
 
 # ------------------------------------------------------------------ 数据层
 
+class StaleWeekFile(Exception):
+    """磁盘上的周单在本次载入之后被改过，别拿旧快照覆盖它。"""
+
+
 class WeekFile:
     """一周的任务单：读进来，改勾选，写回去。"""
 
@@ -153,6 +157,7 @@ class WeekFile:
         self.n = n
         self.path = TL.week_path(n)
         self.exists = self.path.exists()
+        self._mtime: int | None = None
         self.lines: list[str] = []
         self.tasks: list[dict] = []      # 每个任务：{'line': 行号, 'id':..., 'text':..., 'done': bool}
         self.stage = ""
@@ -167,6 +172,10 @@ class WeekFile:
         if not self.exists:
             return
         text = TL.read_text(self.path)
+        try:
+            self._mtime = self.path.stat().st_mtime_ns
+        except OSError:
+            self._mtime = None
         self.lines = text.split("\n")
         fm = TL.frontmatter(text)
         self.stage = fm.get("stage", "")
@@ -227,9 +236,23 @@ class WeekFile:
         t["done"] = flag
         self.save()
 
+    def is_stale(self) -> bool:
+        if not self.exists or self._mtime is None:
+            return False
+        try:
+            return self.path.stat().st_mtime_ns != self._mtime
+        except OSError:
+            return False
+
     def save(self) -> None:
+        if self.is_stale():
+            raise StaleWeekFile(self.path.name)
         TL.backup(self.path)
         TL.write_text(self.path, "\n".join(self.lines))
+        try:
+            self._mtime = self.path.stat().st_mtime_ns
+        except OSError:
+            self._mtime = None
 
     # -- 建
     @staticmethod
@@ -278,6 +301,15 @@ class RoundedBox(tk.Frame):
             self.radius, self.radius, window=self.body, anchor="nw")
         self.canvas.bind("<Configure>", self._on_resize)
 
+    def body_rect(self, width: int, height: int) -> tuple[int, int, int, int]:
+        """body 在盒子里的位置与尺寸。
+
+        只左右内缩 r：圆角只在四个角，body 的上下边落在直边上，不会露出方块角，
+        又能把整个高度留给内容（早期上下都缩 r，把卡片说明文字裁没了）。
+        """
+        r = max(0, min(self.radius, width // 2, height // 2))
+        return r, 0, max(1, width - 2 * r), max(1, height)
+
     def _on_resize(self, e) -> None:
         r = max(0, min(self.radius, e.width // 2, e.height // 2))
         self.canvas.delete("shape")
@@ -286,10 +318,9 @@ class RoundedBox(tk.Frame):
             smooth=True, splinesteps=36, fill=self.fill,
             outline=self.border or self.fill, width=1, tags="shape")
         self.canvas.tag_lower("shape")
-        self.canvas.coords(self._win, r, r)
-        self.canvas.itemconfigure(self._win,
-                                  width=max(1, e.width - 2 * r),
-                                  height=max(1, e.height - 2 * r))
+        x, y, w, h = self.body_rect(e.width, e.height)
+        self.canvas.coords(self._win, x, y)
+        self.canvas.itemconfigure(self._win, width=w, height=h)
 
 
 class CheckDot(tk.Canvas):
@@ -513,6 +544,8 @@ class WeekList(tk.Frame):
                                             max(h, have)))
 
     def _on_wheel(self, e) -> None:
+        if not self.canvas.winfo_exists():
+            return
         x, y = self.winfo_pointerxy()
         cx, cy = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
         if not (cx <= x < cx + self.canvas.winfo_width()
@@ -555,6 +588,8 @@ class WeekList(tk.Frame):
         self.rows[n].set_selected(True)
         self.see(n)
         if notify:
+            # 点了列表就把键盘焦点交给它，否则 ↑/↓ 永远收不到
+            self.canvas.focus_set()
             self.on_select(n)
 
     def update_row(self, n: int, done: int, total: int) -> None:
@@ -667,7 +702,7 @@ class App:
 
         # ---- 顶栏（第一行只放标题和按钮，副标题单独一行——不然窄屏下按钮会被挤没）
         top = tk.Frame(r, bg=BG)
-        top.pack(fill="x", padx=20, pady=(16, 0))
+        top.pack(fill="x", padx=px(20), pady=(px(16), 0))
 
         line1 = tk.Frame(top, bg=BG)
         line1.pack(fill="x")
@@ -678,30 +713,30 @@ class App:
         self.btn_sync = self._mkbtn(bar, "同步", self.on_sync, primary=True)
         self.btn_sync.pack(side="right")
         self.btn_dir = self._mkbtn(bar, "周文件夹", self.open_folder)
-        self.btn_dir.pack(side="right", padx=(0, 6))
+        self.btn_dir.pack(side="right", padx=(0, px(6)))
         self.btn_this = self._mkbtn(bar, "本周文件", self.open_week_file)
-        self.btn_this.pack(side="right", padx=(0, 6))
+        self.btn_this.pack(side="right", padx=(0, px(6)))
         self.status = tk.Label(bar, text="", font=FONT_XS, bg=BG, fg=ACCENT)
-        self.status.pack(side="right", padx=(0, 12))
+        self.status.pack(side="right", padx=(0, px(12)))
 
         tk.Label(line1, text="时间表助手", font=FONT_T, bg=BG, fg=INK).pack(side="left")
 
         self.sub = tk.Label(top, text="", font=FONT_XS, bg=BG, fg=INK3, anchor="w")
-        self.sub.pack(fill="x", pady=(6, 0))
+        self.sub.pack(fill="x", pady=(px(6), 0))
 
-        # 顶栏下的分隔线
-        tk.Frame(r, bg=LINE, height=1).pack(fill="x", padx=20, pady=(14, 0))
+        # 顶栏下的分隔线（发丝线固定 1px，不随 DPI 放大）
+        tk.Frame(r, bg=LINE, height=1).pack(fill="x", padx=px(20), pady=(px(14), 0))
 
         # ---- 主体：左列表 + 右详情
         body = tk.Frame(r, bg=BG)
-        body.pack(fill="both", expand=True, padx=20, pady=(14, 16))
+        body.pack(fill="both", expand=True, padx=px(20), pady=(px(14), px(16)))
 
-        left = tk.Frame(body, bg=BG, width=316)
+        left = tk.Frame(body, bg=BG, width=px(316))
         left.pack(side="left", fill="y")
         left.pack_propagate(False)
 
         lhead = tk.Frame(left, bg=BG)
-        lhead.pack(fill="x", pady=(0, 8))
+        lhead.pack(fill="x", pady=(0, px(8)))
         tk.Label(lhead, text="全部 31 周", font=FONT_B, bg=BG, fg=INK2,
                  anchor="w").pack(side="left")
         self.l_sum = tk.Label(lhead, text="", font=FONT_XS, bg=BG, fg=INK3, anchor="e")
@@ -709,24 +744,24 @@ class App:
 
         # 左栏底部：本阶段节奏（时间过了多少 vs 任务做了多少）+ 下一个硬节点
         pacebox = tk.Frame(left, bg=BG)
-        pacebox.pack(side="bottom", fill="x", pady=(10, 0))
+        pacebox.pack(side="bottom", fill="x", pady=(px(10), 0))
         self.pace: dict[str, tuple[tk.Frame, tk.Label]] = {}
         for key, label, color in (("time", "时间", INK3), ("task", "任务", ACCENT)):
             row = tk.Frame(pacebox, bg=BG)
-            row.pack(fill="x", pady=(0, 5))
+            row.pack(fill="x", pady=(0, px(5)))
             tk.Label(row, text=label, font=FONT_XS, bg=BG, fg=INK3, width=4,
                      anchor="w").pack(side="left")
             pct = tk.Label(row, text="—", font=FONT_XS, bg=BG, fg=INK2, width=5, anchor="e")
             pct.pack(side="right")
-            track = tk.Frame(row, bg="#ececf0", height=5)
-            track.pack(side="left", fill="x", expand=True, padx=(6, 8))
+            track = tk.Frame(row, bg="#ececf0", height=px(5))
+            track.pack(side="left", fill="x", expand=True, padx=(px(6), px(8)))
             track.pack_propagate(False)
-            fill = tk.Frame(track, bg=color, height=5)
+            fill = tk.Frame(track, bg=color, height=px(5))
             fill.place(x=0, y=0, relheight=1, relwidth=0)
             self.pace[key] = (fill, pct)
         self.h_next = tk.Label(pacebox, text="", font=FONT_XS, bg=BG, fg=INK2,
-                               anchor="w", justify="left", wraplength=292)
-        self.h_next.pack(fill="x", pady=(3, 0))
+                               anchor="w", justify="left", wraplength=px(292))
+        self.h_next.pack(fill="x", pady=(px(3), 0))
 
         self.week_list = WeekList(left, on_select=self.on_week_selected)
         self.week_list.pack(fill="both", expand=True)
@@ -763,22 +798,23 @@ class App:
                  ("phase", "本阶段", TILE_BLUE),
                  ("all", "全部", BG))
         for i, (key, label, tint) in enumerate(specs):
-            card = RoundedBox(cardrow, radius=8, fill=tint, height=px(56))
+            card = RoundedBox(cardrow, radius=8, fill=tint,
+                              height=px(TOK["card_h"]))
             card.pack(side="left", fill="x", expand=True,
                       padx=(0, px(8)) if i < len(specs) - 1 else 0)
             num = tk.Label(card.body, text="—", font=FONT_NUM, bg=tint,
                            fg=INK, anchor="w")
-            num.pack(fill="x", padx=px(14), pady=(px(6), 0))
-            tag = tk.Label(card.body, text=label, font=FONT_XS, bg=tint,
+            num.pack(fill="x", padx=px(14), pady=(px(4), 0))
+            tag = tk.Label(card.body, text=label, font=FONT_LABEL, bg=tint,
                            fg=INK3, anchor="w")
-            tag.pack(fill="x", padx=px(14), pady=(0, px(6)))
+            tag.pack(fill="x", padx=px(14), pady=(0, px(4)))
             self.cards[key] = (num, tag)
 
         self.sect_goal = tk.Label(head, text="本周主线", font=FONT_LABEL, bg=BG2,
                                   fg=INK3, anchor="w")
         self.sect_goal.pack(fill="x", pady=(px(12), px(2)))
         self.h_main = tk.Label(head, text="", font=FONT, bg=BG2, fg=INK2,
-                               anchor="w", justify="left", wraplength=620)
+                               anchor="w", justify="left", wraplength=px(620))
         self.h_main.pack(fill="x")
         self.sect_tasks = tk.Label(head, text="任务", font=FONT_LABEL, bg=BG2,
                                    fg=INK3, anchor="w")
@@ -825,7 +861,7 @@ class App:
         self.btn_new.pack(pady=(px(12), 0))
 
         r.bind("<Control-r>", lambda e: self.on_sync())
-        r.bind("<FocusIn>", lambda e: self._invalidate_stats(), add="+")
+        r.bind("<FocusIn>", self._on_focus_in, add="+")
         r.bind("<Escape>", lambda e: self._on_quit())
         r.protocol("WM_DELETE_WINDOW", self._on_quit)
         r.bind("<Left>", lambda e: self.step(-1))
@@ -881,12 +917,13 @@ class App:
         self.canvas.configure(
             scrollregion=(0, 0, self.canvas.winfo_width(), need if taller else have))
         # 任务文字的换行宽度跟着窗口走（留出勾选框与滚动条的余量）
-        wrap = max(260, self.canvas.winfo_width() - (116 if taller else 96))
+        wrap = max(px(260), self.canvas.winfo_width()
+                   - (px(116) if taller else px(96)))
         for row in getattr(self, "task_rows", []):
             if int(row.lbl.cget("wraplength")) != wrap:
                 row.lbl.configure(wraplength=wrap)
         # 上周主线那段说明也跟着走
-        hm = max(320, self.canvas.winfo_width() - 8)
+        hm = max(px(320), self.canvas.winfo_width() - px(8))
         if int(self.h_main.cget("wraplength")) != hm:
             self.h_main.configure(wraplength=hm)
 
@@ -991,7 +1028,7 @@ class App:
         self.h_main.config(text=main.replace("**", ""))
 
         # 任务清单：一列到底，不分组
-        wl = max(280, self.canvas.winfo_width() - 96)
+        wl = max(px(280), self.canvas.winfo_width() - px(96))
         for idx, t in enumerate(w.tasks):
             row = TaskRow(self.inner, t["text"].replace("**", ""), t["done"], wl,
                           on_toggle=lambda done, i=idx: self.on_toggle(i, done))
@@ -1114,11 +1151,31 @@ class App:
             node.config(text="")
 
     # ---------------- 交互
+    def _on_focus_in(self, _e=None) -> None:
+        self._invalidate_stats()
+        w = self.week
+        if w and w.exists and w.is_stale():
+            self._reload_week(w.n)
+
+    def _reload_week(self, n: int) -> None:
+        self._invalidate_stats()
+        self.week = WeekFile(n)
+        self.render()
+        self.refresh_row(n)
+
     def on_toggle(self, idx: int, done: bool) -> None:
         w = self.week
         assert w is not None
+        if idx < 0 or idx >= len(w.tasks) or idx >= len(self.task_rows):
+            return
         try:
             w.set_done(idx, bool(done))
+        except StaleWeekFile:
+            self._reload_week(w.n)
+            messagebox.showinfo(
+                "文件已更新",
+                "这一周的任务单在别处被改过，已重新载入，请再勾一次。")
+            return
         except Exception:
             # 写盘失败：从磁盘重载，界面回到真实状态
             try:

@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import os
 import pathlib
 import sys
 import tempfile
@@ -111,6 +112,22 @@ class PrimitiveTests(TkCase):
         self.assertIsInstance(box.body, tk.Frame)
         self.assertTrue(box.winfo_exists())
 
+    def test_rounded_box_body_keeps_full_height(self):
+        box = mod.RoundedBox(self.root, radius=8, height=mod.px(78))
+        self.assertEqual(box.body_rect(100, 76), (8, 0, 84, 76))
+
+    def test_card_body_fits_its_content(self):
+        card = mod.RoundedBox(self.root, radius=8, fill="#e8f5ee",
+                              height=mod.px(mod.TOK["card_h"]))
+        num = tk.Label(card.body, text="0/13", font=mod.FONT_NUM, bg="#e8f5ee")
+        num.pack(pady=(mod.px(4), 0))
+        tag = tk.Label(card.body, text="本周 · 0%", font=mod.FONT_LABEL,
+                       bg="#e8f5ee")
+        tag.pack(pady=(0, mod.px(4)))
+        self.root.update_idletasks()
+        body_h = card.body_rect(200, mod.px(mod.TOK["card_h"]))[3]
+        self.assertGreaterEqual(body_h, card.body.winfo_reqheight())
+
 
 class WeekListTests(TkCase):
     def make(self):
@@ -149,6 +166,30 @@ class WeekListTests(TkCase):
         wl, _ = self.make()
         wl.update_row(1, 2, 2)
         self.assertEqual(wl.rows[1].progress_text, "2/2")
+
+    def test_arrow_down_moves_selection(self):
+        wl, picked = self.make()
+        wl.select(2)
+        # 键盘事件只投递给已映射的窗口，这条用例短暂把根窗口显示出来
+        self.root.deiconify()
+        self.root.update()
+        try:
+            wl.canvas.focus_force()
+            self.root.update()
+            wl.canvas.event_generate("<Down>")
+            self.root.update()
+        finally:
+            self.root.withdraw()
+        self.assertEqual(wl.selected, 3)
+        self.assertEqual(picked, [3])
+
+    def test_select_focuses_list_for_keyboard(self):
+        wl, _ = self.make()
+        wl.select(2)
+        focused = []
+        wl.canvas.focus_set = lambda: focused.append(1)
+        wl.select(3)
+        self.assertEqual(focused, [1])
 
 
 TIMELINE_MD = """---
@@ -250,6 +291,25 @@ class ToggleBehaviorTests(AppFixture):
         self.app.on_toggle(0, True)
         text = mod.TL.week_path(5).read_text(encoding="utf-8")
         self.assertEqual(text.count("- [x] W05-01"), 1)
+
+    def test_toggle_does_not_overwrite_external_edit(self):
+        p = mod.TL.week_path(5)
+        edited = WEEK_MD.replace("W05-03 测试", "W05-03 测试（已改）")
+        p.write_text(edited, encoding="utf-8")
+        st = p.stat()
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+        infos = []
+        orig = mod.messagebox.showinfo
+        mod.messagebox.showinfo = lambda *a, **k: infos.append(a)
+        try:
+            self.app.on_toggle(0, True)
+        finally:
+            mod.messagebox.showinfo = orig
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("已改", text)
+        self.assertNotIn("- [x] W05-01", text)
+        self.assertEqual(len(infos), 1)
+        self.assertIn("已改", self.app.task_rows[2].text)
 
     def test_toggle_failure_reverts(self):
         orig = mod.TL.write_text
