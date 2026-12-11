@@ -265,6 +265,7 @@ class RoundedBox(tk.Frame):
                  border=None, **kw):
         outer = parent.cget("bg")
         super().__init__(parent, bg=outer, **kw)
+        self.pack_propagate(False)
         self.radius = px(radius)
         self.fill = fill
         self.border = border
@@ -333,6 +334,12 @@ class CheckDot(tk.Canvas):
 
     def _clicked(self, _e=None) -> None:
         self.toggle()
+
+    def set_bg(self, bg: str) -> None:
+        """换底色（hover 用），空圆要跟着重画。"""
+        if bg != self.cget("bg"):
+            self.configure(bg=bg)
+            self._draw()
 
 
 class ThinBar(tk.Canvas):
@@ -576,12 +583,67 @@ class WeekList(tk.Frame):
         self.select(min(max(base + delta, 1), TL.TOTAL_WEEKS))
 
 
+FONT_DONE = ("Microsoft YaHei UI", 10, "overstrike")
+
+
+class TaskRow(tk.Frame):
+    """任务行：圆形勾选 + 自动换行文字，整行可点。"""
+
+    def __init__(self, parent, text: str, done: bool, wraplength: int, on_toggle):
+        super().__init__(parent, bg=BG2, cursor="hand2")
+        self.text = text
+        self._done = bool(done)
+        self._hover = False
+        self.on_toggle = on_toggle
+
+        self.dot = CheckDot(self, size=px(14), bg=BG2, command=self._toggle)
+        self.dot.pack(side="left", padx=(px(2), px(8)), pady=(px(7), 0))
+        self.lbl = tk.Label(self, text=text, font=FONT, bg=BG2, fg=INK,
+                            anchor="w", justify="left", wraplength=wraplength)
+        self.lbl.pack(side="left", fill="x", expand=True,
+                      pady=(px(5), px(5)))
+
+        for w in (self, self.lbl):
+            w.bind("<Button-1>", lambda e: self._toggle(), add="+")
+        for w in (self, self.lbl, self.dot):
+            w.bind("<Enter>", self._enter, add="+")
+            w.bind("<Leave>", self._leave, add="+")
+        self.set_done(done)
+
+    def _toggle(self) -> None:
+        self.on_toggle(not self._done)
+
+    def _enter(self, _e=None) -> None:
+        self._hover = True
+        self._apply()
+
+    def _leave(self, _e=None) -> None:
+        self._hover = False
+        self._apply()
+
+    def _apply(self) -> None:
+        bg = HOVER if self._hover else BG2
+        self.configure(bg=bg)
+        self.lbl.configure(bg=bg)
+        self.dot.set_bg(bg)
+
+    def set_done(self, done: bool) -> None:
+        self._done = bool(done)
+        self.dot.set(self._done)
+        self.lbl.configure(font=FONT_DONE if self._done else FONT,
+                           fg=INK3 if self._done else INK)
+
+    def is_done(self) -> bool:
+        return self._done
+
+
 # ------------------------------------------------------------------ 界面层
 
 class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.week: WeekFile | None = None
+        self._stats: dict | None = None
         self.current_n = TL.current_week()
         self._buildup_ui()
         self.refresh_weeks()
@@ -670,52 +732,65 @@ class App:
         self.week_list = WeekList(left, on_select=self.on_week_selected)
         self.week_list.pack(fill="both", expand=True)
 
-        # ---- 右侧
-        right = tk.Frame(body, bg=BG2)
-        right.pack(side="left", fill="both", expand=True, padx=(14, 0))
+        # ---- 右侧：一张圆角主卡片
+        right = RoundedBox(body, radius=TOK["radius_card"], fill=BG2)
+        right.pack(side="left", fill="both", expand=True, padx=(px(14), 0))
+        rbody = right.body
 
-        head = tk.Frame(right, bg=BG2)
-        head.pack(fill="x", padx=24, pady=(20, 0))
+        head = tk.Frame(rbody, bg=BG2)
+        head.pack(fill="x", padx=px(24), pady=(px(20), 0))
 
         titlerow = tk.Frame(head, bg=BG2)
         titlerow.pack(fill="x")
         # 标题左侧的竖线，充当视觉锚点
-        tk.Frame(titlerow, bg=ACCENT, width=3, height=20).pack(side="left", padx=(0, 10))
+        tk.Frame(titlerow, bg=ACCENT, width=px(3), height=px(20)).pack(
+            side="left", padx=(0, px(10)))
         self.h_title = tk.Label(titlerow, text="", font=FONT_H,
                                 bg=BG2, fg=INK, anchor="w")
         self.h_title.pack(side="left")
 
-        self.h_meta = tk.Label(head, text="", font=FONT_XS, bg=BG2, fg=INK3, anchor="w")
-        self.h_meta.pack(fill="x", pady=(7, 0))
+        self.h_meta = tk.Label(head, text="", font=FONT_XS, bg=BG2, fg=INK3,
+                               anchor="w")
+        self.h_meta.pack(fill="x", pady=(px(6), 0))
+
+        self.chips = tk.Frame(head, bg=BG2)
+        self.chips.pack(fill="x", pady=(px(6), 0))
 
         # 三个指标卡（本周 / 阶段 / 全部）：数字大、标签小，一眼看出差多少
         self.cards: dict[str, tuple[tk.Label, tk.Label]] = {}
         cardrow = tk.Frame(head, bg=BG2)
-        cardrow.pack(fill="x", pady=(12, 0))
+        cardrow.pack(fill="x", pady=(px(10), 0))
         specs = (("week", "本周", ACCENT_BG),
                  ("phase", "本阶段", TILE_BLUE),
                  ("all", "全部", BG))
         for i, (key, label, tint) in enumerate(specs):
-            card = tk.Frame(cardrow, bg=tint)
+            card = RoundedBox(cardrow, radius=8, fill=tint, height=px(56))
             card.pack(side="left", fill="x", expand=True,
-                      padx=(0, 8) if i < len(specs) - 1 else 0)
-            num = tk.Label(card, text="—", font=FONT_NUM, bg=tint, fg=INK, anchor="w")
-            num.pack(fill="x", padx=14, pady=(9, 0))
-            tag = tk.Label(card, text=label, font=FONT_XS, bg=tint, fg=INK3, anchor="w")
-            tag.pack(fill="x", padx=14, pady=(1, 9))
+                      padx=(0, px(8)) if i < len(specs) - 1 else 0)
+            num = tk.Label(card.body, text="—", font=FONT_NUM, bg=tint,
+                           fg=INK, anchor="w")
+            num.pack(fill="x", padx=px(14), pady=(px(6), 0))
+            tag = tk.Label(card.body, text=label, font=FONT_XS, bg=tint,
+                           fg=INK3, anchor="w")
+            tag.pack(fill="x", padx=px(14), pady=(0, px(6)))
             self.cards[key] = (num, tag)
 
-        self.h_badge = tk.Label(head, text="", font=FONT_XS, bg=WARN_BG, fg=WARN_FG,
-                                anchor="w", padx=10, pady=3)
+        self.sect_goal = tk.Label(head, text="本周主线", font=FONT_XS, bg=BG2,
+                                  fg=INK3, anchor="w")
+        self.sect_goal.pack(fill="x", pady=(px(12), px(2)))
         self.h_main = tk.Label(head, text="", font=FONT, bg=BG2, fg=INK2,
                                anchor="w", justify="left", wraplength=620)
-        self.h_main.pack(fill="x", pady=(8, 0))
+        self.h_main.pack(fill="x")
+        self.sect_tasks = tk.Label(head, text="任务", font=FONT_XS, bg=BG2,
+                                   fg=INK3, anchor="w")
+        self.sect_tasks.pack(fill="x", pady=(px(10), 0))
 
-        tk.Frame(right, bg=LINE, height=1).pack(fill="x", padx=24, pady=(16, 0))
+        tk.Frame(rbody, bg=LINE, height=1).pack(fill="x", padx=px(24),
+                                                pady=(px(8), 0))
 
         # 可滚动任务区
-        wrap = tk.Frame(right, bg=BG2)
-        wrap.pack(fill="both", expand=True, padx=24, pady=(6, 4))
+        wrap = tk.Frame(rbody, bg=BG2)
+        wrap.pack(fill="both", expand=True, padx=px(24), pady=(px(4), px(4)))
         self.canvas = tk.Canvas(wrap, bg=BG2, highlightthickness=0)
         self.sb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.sb.set)
@@ -727,20 +802,28 @@ class App:
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             self.canvas.bind_all(seq, self._on_wheel, add="+")
         self._scroll_need = False
+        self.task_rows: list[TaskRow] = []
 
         # 底部进度（累计数字在上面的指标卡里，这里只留本周一行）
         # 注意先把它插到 wrap 前面占位，否则 expand 的任务区会把它挤出窗口
-        foot = tk.Frame(right, bg=BG2)
-        foot.pack(side="bottom", fill="x", padx=24, pady=(6, 14), before=wrap)
-        self.bar = ttk.Progressbar(foot, mode="determinate", maximum=100,
-                                   style="Green.Horizontal.TProgressbar")
+        foot = tk.Frame(rbody, bg=BG2)
+        foot.pack(side="bottom", fill="x", padx=px(24), pady=(px(6), px(16)),
+                  before=wrap)
+        self.bar = ThinBar(foot, height=px(5), bg=BG2)
         self.bar.pack(fill="x")
         row = tk.Frame(foot, bg=BG2)
-        row.pack(fill="x", pady=(8, 0))
-        self.p_week = tk.Label(row, text="", font=FONT_XS, bg=BG2, fg=INK2, anchor="w")
+        row.pack(fill="x", pady=(px(6), 0))
+        self.p_week = tk.Label(row, text="", font=FONT_XS, bg=BG2, fg=INK2,
+                               anchor="w")
         self.p_week.pack(side="left")
-        self.btn_new = self._mkbtn(foot, "为这一周生成任务单", self.on_create, primary=True)
-        self.btn_new.pack(pady=(12, 0))
+
+        # 空状态：未建周时在可视区居中
+        self.empty_state = tk.Frame(rbody, bg=BG2)
+        tk.Label(self.empty_state, text="这一周的任务单还没生成", font=FONT,
+                 bg=BG2, fg=INK2).pack()
+        self.btn_new = self._mkbtn(self.empty_state, "为这一周生成任务单",
+                                   self.on_create, primary=True)
+        self.btn_new.pack(pady=(px(12), 0))
 
         r.bind("<Control-r>", lambda e: self.on_sync())
         r.bind("<Escape>", lambda e: self._on_quit())
@@ -799,9 +882,9 @@ class App:
             scrollregion=(0, 0, self.canvas.winfo_width(), need if taller else have))
         # 任务文字的换行宽度跟着窗口走（留出勾选框与滚动条的余量）
         wrap = max(260, self.canvas.winfo_width() - (116 if taller else 96))
-        for child in self.inner.winfo_children():
-            if isinstance(child, tk.Checkbutton) and int(child.cget("wraplength")) != wrap:
-                child.configure(wraplength=wrap)
+        for row in getattr(self, "task_rows", []):
+            if int(row.lbl.cget("wraplength")) != wrap:
+                row.lbl.configure(wraplength=wrap)
         # 上周主线那段说明也跟着走
         hm = max(320, self.canvas.winfo_width() - 8)
         if int(self.h_main.cget("wraplength")) != hm:
@@ -823,7 +906,8 @@ class App:
 
     # ---------------- 左侧列表
     def refresh_weeks(self) -> None:
-        stats = TL.scan_weeks()
+        self._invalidate_stats()
+        stats = self.stats()
         try:
             weeks = TL.parse_weeks(TL.read_text(TL.find_timeline()))
         except SystemExit:
@@ -863,6 +947,7 @@ class App:
 
     def render(self) -> None:
         self.clear_inner()
+        self.task_rows = []
         w = self.week
         assert w is not None
         s, e = TL.week_range(w.n)
@@ -883,48 +968,34 @@ class App:
         cnt = f"{len(w.tasks)} 项" if w.exists else "周单未建"
         self.h_meta.config(text=f"{stage}　·　计划 {plan:g}h　·　{cnt}　·　{day_txt}")
 
+        for c in self.chips.winfo_children():
+            c.destroy()
         ms = info.get("milestone", "")
         if ms and ms not in ("", "—", "-"):
-            self.h_badge.config(text=f"⏰ 硬节点：{ms}")
-            self.h_badge.pack(fill="x", pady=(6, 0), before=self.h_main)
-        else:
-            self.h_badge.config(text="")
-            self.h_badge.pack_forget()
+            tk.Label(self.chips, text=f"硬节点：{ms}", font=FONT_XS, bg=WARN_BG,
+                     fg=WARN_FG, padx=px(8), pady=px(2)).pack(side="left")
 
         if not w.exists:
-            self.h_main.config(text="这一周的任务单还没生成。")
-            self.btn_new.pack(pady=(10, 0))
-            tk.Label(self.inner, text="点下面的按钮生成这一周的任务单。",
-                     font=FONT, bg=BG2, fg=INK3).pack(anchor="w", pady=20)
-            self.bar.config(value=0)
+            self.h_main.config(text="")
+            self.bar.set(0)
             self.p_week.config(text="—")
+            self.empty_state.place(relx=0.5, rely=0.5, anchor="center")
             self._update_cards()
             self.root.after_idle(self._sync_scroll)
             return
 
-        self.btn_new.pack_forget()
-        main = self.weeks.get(w.n, {}).get("task", "")
+        self.empty_state.place_forget()
+        main = info.get("task", "")
         # 逐周表里的 Markdown 粗体标记在 Label 里不解析，露出来很丑，去掉
         self.h_main.config(text=main.replace("**", ""))
 
         # 任务清单：一列到底，不分组
         wl = max(280, self.canvas.winfo_width() - 96)
         for idx, t in enumerate(w.tasks):
-            var = tk.BooleanVar(value=t["done"])
-            cb = tk.Checkbutton(
-                self.inner, text=t["text"].replace("**", ""), variable=var,
-                font=FONT if not t["done"] else (FONT[0], FONT[1], "overstrike"),
-                bg=BG2, activebackground=ACCENT_BG, selectcolor=BG2,
-                anchor="w", justify="left", wraplength=wl,
-                padx=2, pady=6, bd=0, highlightthickness=0, cursor="hand2",
-                fg=INK3 if t["done"] else INK,
-                activeforeground=INK,
-                command=lambda i=idx, v=var: self.on_toggle(i, v),
-            )
-            cb.pack(fill="x", anchor="w")
-            # hover：整行浅底，指哪读哪
-            cb.bind("<Enter>", lambda e, c=cb: c.config(bg=HOVER))
-            cb.bind("<Leave>", lambda e, c=cb: c.config(bg=BG2))
+            row = TaskRow(self.inner, t["text"].replace("**", ""), t["done"], wl,
+                          on_toggle=lambda done, i=idx: self.on_toggle(i, done))
+            row.pack(fill="x")
+            self.task_rows.append(row)
 
         self.update_progress()
         self.root.after_idle(self._sync_scroll)
@@ -936,16 +1007,25 @@ class App:
         assert w is not None
         t, d = w.total, w.done
         pct = (d / t * 100) if t else 0
-        self.bar.config(value=pct)
+        self.bar.set(d, t or 1)
         self.p_week.config(text=f"本周 {d}/{t}　{pct:.0f}%　·　剩 {t - d} 项 ≈{w.hours_left:g}h")
         self._update_cards()
+
+    # ---------------- 统计缓存
+    def stats(self) -> dict:
+        if self._stats is None:
+            self._stats = TL.scan_weeks()
+        return self._stats
+
+    def _invalidate_stats(self) -> None:
+        self._stats = None
 
     # ---------------- 指标卡
     def _phase_counts(self, stage: str) -> tuple[int, int]:
         """某个阶段（P0/P1…）下所有已建周的 完成数 / 总数。"""
         if not stage:
             return 0, 0
-        stats = TL.scan_weeks()
+        stats = self.stats()
         done = tot = 0
         for n, info in self.weeks.items():
             if info.get("stage", "") != stage:
@@ -999,7 +1079,7 @@ class App:
             return
         info = self.weeks.get(w.n) or {}
         stage_raw = w.stage or info.get("stage", "")
-        stats = TL.scan_weeks()
+        stats = self.stats()
         all_t = sum(s["total"] for s in stats.values())
         all_d = sum(s["done"] for s in stats.values())
         ph_d, ph_t = self._phase_counts(stage_raw)
@@ -1033,11 +1113,11 @@ class App:
             node.config(text="")
 
     # ---------------- 交互
-    def on_toggle(self, idx: int, var: tk.BooleanVar) -> None:
+    def on_toggle(self, idx: int, done: bool) -> None:
         w = self.week
         assert w is not None
         try:
-            w.set_done(idx, bool(var.get()))
+            w.set_done(idx, bool(done))
         except Exception:
             messagebox.showerror("写回失败", traceback.format_exc(limit=2))
             return

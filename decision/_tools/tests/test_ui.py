@@ -151,5 +151,86 @@ class WeekListTests(TkCase):
         self.assertEqual(wl.rows[1].progress_text, "2/2")
 
 
+TIMELINE_MD = """---
+version: 1
+status: current
+---
+| 周 | 日期 | 阶段 | 主任务 | 硬节点 |
+| --- | --- | --- | --- | --- |
+| W5 | 12.07–12.13 | P0 | C++ 表达式求值器 | — |
+"""
+
+WEEK_MD = """---
+week: 5
+range: 2026-12-07 ~ 2026-12-13
+stage: P0
+hours_planned: 3
+---
+# W05
+- [ ] W05-01 词法分析器 · 1h
+- [x] W05-02 环境 · 1h
+- [ ] W05-03 测试 · 1h
+"""
+
+
+class AppFixture(TkCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        tmp = pathlib.Path(self.tmp.name)
+        ts = tmp / "schedule"
+        ts.mkdir()
+        (ts / "2026-2028 全周期时间表.md").write_text(TIMELINE_MD, encoding="utf-8")
+        (ts / "W05 任务单（2026-12-07~12-13）.md").write_text(WEEK_MD,
+                                                               encoding="utf-8")
+        self._saved = (mod.TL.TS_DIR, mod.TL.WEEK_DIR, mod.TL.BACKUP_DIR,
+                       mod.TL.current_week, mod.state_path)
+        mod.TL.TS_DIR = ts
+        mod.TL.WEEK_DIR = ts
+        mod.TL.BACKUP_DIR = tmp / "backup"
+        mod.TL.current_week = lambda *a: 5
+        mod.state_path = lambda: tmp / "ui.json"
+        self.app = mod.App(self.root)
+
+    def tearDown(self):
+        super().tearDown()
+        (mod.TL.TS_DIR, mod.TL.WEEK_DIR, mod.TL.BACKUP_DIR,
+         mod.TL.current_week, mod.state_path) = self._saved
+        self.tmp.cleanup()
+
+
+class AppRenderTests(AppFixture):
+    def test_header_and_cards(self):
+        self.assertIn("W05", self.app.h_title.cget("text"))
+        self.assertEqual(self.app.cards["week"][0].cget("text"), "1/3")
+        self.assertEqual(self.app.cards["all"][0].cget("text"), "1/3")
+
+    def test_task_rows_match_file(self):
+        self.assertEqual(len(self.app.task_rows), 3)
+        self.assertTrue(self.app.task_rows[1].is_done())
+
+    def test_stats_cached(self):
+        calls = []
+        orig = mod.TL.scan_weeks
+
+        def counting():
+            calls.append(1)
+            return orig()
+
+        mod.TL.scan_weeks = counting
+        try:
+            self.app._invalidate_stats()
+            self.app.stats()
+            self.app.stats()
+        finally:
+            mod.TL.scan_weeks = orig
+        self.assertEqual(len(calls), 1)
+
+    def test_empty_week_shows_empty_state(self):
+        self.app.select_week(5)
+        self.assertFalse(self.app.empty_state.place_info())
+        self.app.select_week(6)
+        self.assertTrue(self.app.empty_state.place_info())
+
+
 if __name__ == "__main__":
     unittest.main()
