@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
@@ -270,13 +271,35 @@ class WeekFile:
 
 # ------------------------------------------------------------------ 自绘组件
 
-def _round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list:
-    """平滑多边形近似圆角矩形（Tk 没有 border-radius）。"""
-    return [
-        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r,
-        x2, y2, x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r,
-        x1, y1 + r, x1, y1,
-    ]
+def _corner_points(width: float, height: float, r: float) -> list:
+    """四个圆角外侧的小三角块（用容器底色盖掉），拼出圆角效果。
+
+    比整块圆角多边形更适合会变尺寸的容器：Canvas 底色就是卡片色，
+    放大瞬间新区域先以卡片色出现，不会闪一下容器底色。
+    """
+    if r <= 0:
+        return [[], [], [], []]
+    steps = 8
+
+    def arc(cx, cy, to_xy):
+        pts = []
+        for i in range(steps + 1):
+            a = (3.141592653589793 / 2) * i / steps
+            pts.extend(to_xy(cx, cy, a))
+        return pts
+
+    tl = [0, 0] + arc(r, r, lambda cx, cy, a: [cx - r * math.sin(a),
+                                              cy - r * math.cos(a)])
+    tr = [width, 0] + arc(width - r, r,
+                          lambda cx, cy, a: [cx + r * math.sin(a),
+                                             cy - r * math.cos(a)])
+    bl = [0, height] + arc(r, height - r,
+                           lambda cx, cy, a: [cx - r * math.cos(a),
+                                              cy + r * math.sin(a)])
+    br = [width, height] + arc(width - r, height - r,
+                               lambda cx, cy, a: [cx + r * math.cos(a),
+                                                  cy + r * math.sin(a)])
+    return [tl, tr, bl, br]
 
 
 class RoundedBox(tk.Frame):
@@ -293,15 +316,13 @@ class RoundedBox(tk.Frame):
         self.pack_propagate(False)
         self.radius = px(radius)
         self.fill = fill
-        self.border = border
-        self.canvas = tk.Canvas(self, bg=outer, highlightthickness=0, bd=0)
+        self._outer = outer
+        self.canvas = tk.Canvas(self, bg=fill, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
         self.body = tk.Frame(self.canvas, bg=fill)
         self._win = self.canvas.create_window(
             self.radius, self.radius, window=self.body, anchor="nw")
-        self._shape = None
-        self._geo_job = None
-        self._pending = (0, 0)
+        self._corners = None
         self._body_pos = (0, 0, 0, 0)
         self.canvas.bind("<Configure>", self._on_resize)
 
@@ -315,33 +336,22 @@ class RoundedBox(tk.Frame):
         return r, 0, max(1, width - 2 * r), max(1, height)
 
     def _on_resize(self, e) -> None:
-        self._pending = (e.width, e.height)
-        if self._shape is None:
-            self.apply_geometry(e.width, e.height)
-            return
-        # 拖拽/最大化时每帧都重画会闪：只在停下来后按最终尺寸画一次
-        if self._geo_job:
-            try:
-                self.after_cancel(self._geo_job)
-            except Exception:
-                pass
-        self._geo_job = self.after(35, self._apply_pending)
-
-    def _apply_pending(self) -> None:
-        self._geo_job = None
-        self.apply_geometry(*self._pending)
+        # 立刻跟上尺寸：body 盖住新露出的区域，否则会先闪一下底色的空档。
+        # 圆角图形项复用、只改坐标，所以每帧更新也不贵。
+        self.apply_geometry(e.width, e.height)
 
     def apply_geometry(self, width: int, height: int) -> None:
-        """按给定尺寸重画圆角与 body；图形项只改坐标，不删了重建。"""
+        """按给定尺寸更新圆角角块与 body；图形项只改坐标，不删了重建。"""
         r = max(0, min(self.radius, width // 2, height // 2))
-        pts = _round_points(0, 0, width - 1, height - 1, r)
-        if self._shape is None:
-            self._shape = self.canvas.create_polygon(
-                pts, smooth=True, splinesteps=36, fill=self.fill,
-                outline=self.border or self.fill, width=1)
-            self.canvas.tag_lower(self._shape)
-        else:
-            self.canvas.coords(self._shape, *pts)
+        if self._corners is None:
+            self._corners = [
+                self.canvas.create_polygon(0, 0, 0, 0, 0, 0,
+                                           fill=self._outer, outline=self._outer)
+                for _ in range(4)
+            ]
+        for poly, pts in zip(self._corners, _corner_points(width, height, r)):
+            if pts:
+                self.canvas.coords(poly, *pts)
         x, y, w, h = self.body_rect(width, height)
         if (x, y, w, h) != self._body_pos:
             self._body_pos = (x, y, w, h)

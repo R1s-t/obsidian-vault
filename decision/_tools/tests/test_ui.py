@@ -116,14 +116,20 @@ class PrimitiveTests(TkCase):
         box = mod.RoundedBox(self.root, radius=8, height=mod.px(78))
         self.assertEqual(box.body_rect(100, 76), (8, 0, 84, 76))
 
-    def test_rounded_box_reuses_shape_item_on_resize(self):
+    def test_rounded_box_reuses_corner_items_on_resize(self):
         box = mod.RoundedBox(self.root, radius=8, height=mod.px(78))
         box.apply_geometry(100, 78)
-        first = box._shape
-        self.assertIsNotNone(first)
+        first = list(box._corners)
+        self.assertEqual(len(first), 4)
         box.apply_geometry(300, 200)
-        self.assertEqual(box._shape, first)   # 同一个 item，不删不建
-        self.assertEqual(box.canvas.coords(first)[:2], [8.0, 0.0])
+        self.assertEqual(box._corners, first)   # 同一批 item，不删不建
+        self.assertEqual(box.canvas.itemcget(first[0], "fill"), box._outer)
+
+    def test_rounded_box_canvas_uses_card_color(self):
+        # 放大瞬间新区域先以卡片色出现，才不会闪一下容器底色
+        box = mod.RoundedBox(self.root, radius=8, fill="#e8f5ee",
+                             height=mod.px(78))
+        self.assertEqual(box.canvas.cget("bg"), "#e8f5ee")
 
     def test_card_body_fits_its_content(self):
         card = mod.RoundedBox(self.root, radius=8, fill="#e8f5ee",
