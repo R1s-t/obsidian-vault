@@ -863,12 +863,9 @@ class App:
             tag.pack(fill="x", padx=px(14), pady=(0, px(4)))
             self.cards[key] = (num, tag)
 
-        self.h_main = tk.Label(head, text="", font=FONT, bg=BG2, fg=INK2,
-                               anchor="w", justify="left", wraplength=px(620))
-        self.h_main.pack(fill="x", pady=(px(12), 0))
         self.sect_tasks = tk.Label(head, text="任务", font=FONT_LABEL, bg=BG2,
                                    fg=INK3, anchor="w")
-        self.sect_tasks.pack(fill="x", pady=(px(10), 0))
+        self.sect_tasks.pack(fill="x", pady=(px(14), 0))
 
         tk.Frame(rbody, bg=LINE, height=1).pack(fill="x", padx=px(24),
                                                 pady=(px(8), 0))
@@ -987,9 +984,6 @@ class App:
         for row in getattr(self, "task_rows", []):
             if int(row.lbl.cget("wraplength")) != wrap:
                 row.lbl.configure(wraplength=wrap)
-        hm = max(px(320), self.canvas.winfo_width() - px(8))
-        if int(self.h_main.cget("wraplength")) != hm:
-            self.h_main.configure(wraplength=hm)
 
     def _on_wheel(self, e) -> None:
         if not self._scroll_need:
@@ -1078,7 +1072,6 @@ class App:
                      fg=WARN_FG, padx=px(8), pady=px(2)).pack(side="left")
 
         if not w.exists:
-            self.h_main.config(text="")
             self.bar.set(0)
             self.p_week.config(text="—")
             self.empty_state.place(relx=0.5, rely=0.5, anchor="center")
@@ -1087,9 +1080,6 @@ class App:
             return
 
         self.empty_state.place_forget()
-        main = info.get("task", "")
-        # 逐周表里的 Markdown 粗体标记在 Label 里不解析，露出来很丑，去掉
-        self.h_main.config(text=main.replace("**", ""))
 
         # 任务清单：一列到底，不分组
         wl = max(px(280), self.canvas.winfo_width() - px(96))
