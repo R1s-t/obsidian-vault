@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -62,6 +63,83 @@ HOVER = "#fafafa"       # 白底上的 hover
 EXAM_DATE = date(2027, 12, 18)      # 初试第一天
 STOP_DATE = date(2027, 9, 6)        # 硬切换日：停项目转初试
 WEEKDAY = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+# ---- 设计令牌：像素值一律经 px() 按 DPI 缩放；字号仍用 pt，由 Tk 换算
+TOK = {
+    "gap4": 4, "gap8": 8, "gap12": 12, "gap16": 16, "gap24": 24, "gap32": 32,
+    "radius_card": 10, "radius_btn": 6,
+    "row_week": 26, "row_task": 30,
+}
+
+_SCALE = 1.0
+
+
+def set_scale(scale: float) -> None:
+    global _SCALE
+    _SCALE = scale if scale > 0 else 1.0
+
+
+def px(n: float) -> int:
+    """逻辑像素 → 物理像素。半进位，不用 round()（它对 .5 取偶）。"""
+    return max(1, int(n * _SCALE + 0.5))
+
+
+def compute_scale(root) -> float:
+    try:
+        return root.winfo_fpixels("1i") / 96.0
+    except Exception:
+        return 1.0
+
+
+def enable_dpi_awareness() -> None:
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def state_path() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home())
+    return Path(base) / "TimetableHelper" / "ui.json"
+
+
+def load_geometry(path: Path) -> str | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        geom = data.get("geometry")
+        return geom if isinstance(geom, str) and geom else None
+    except Exception:
+        return None
+
+
+def save_geometry(path: Path, geom: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"geometry": geom}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+GEOM_RE = re.compile(r"^(\d+)x(\d+)([+-]\d+)([+-]\d+)$")
+
+
+def clamp_geometry(geom: str, sw: int, sh: int,
+                   min_w: int = 860, min_h: int = 560) -> str | None:
+    """把记忆的窗口几何夹回屏幕内；几乎完全离屏时返回 None，交给默认居中。"""
+    m = GEOM_RE.match(geom or "")
+    if not m:
+        return None
+    w = max(min_w, min(int(m.group(1)), sw))
+    h = max(min_h, min(int(m.group(2)), sh))
+    x, y = int(m.group(3)), int(m.group(4))
+    vis_w = min(sw, x + w) - max(0, x)
+    vis_h = min(sh, y + h) - max(0, y)
+    if vis_w < 80 or vis_h < 40:
+        return None
+    x = max(0, min(x, sw - w))
+    y = max(0, min(y, sh - h))
+    return f"{w}x{h}{x:+d}{y:+d}"
 
 
 # ------------------------------------------------------------------ 数据层
