@@ -232,5 +232,69 @@ class AppRenderTests(AppFixture):
         self.assertTrue(self.app.empty_state.place_info())
 
 
+class ToggleBehaviorTests(AppFixture):
+    def test_toggle_updates_in_place(self):
+        def boom():
+            raise AssertionError("render() must not run on toggle")
+
+        self.app.render = boom
+        self.app.on_toggle(0, True)
+        text = mod.TL.week_path(5).read_text(encoding="utf-8")
+        self.assertIn("- [x] W05-01", text)
+        self.assertTrue(self.app.task_rows[0].is_done())
+        self.assertEqual(self.app.cards["week"][0].cget("text"), "2/3")
+        self.assertEqual(self.app.cards["all"][0].cget("text"), "2/3")
+
+    def test_toggle_twice_same_value_stays_done(self):
+        self.app.on_toggle(0, True)
+        self.app.on_toggle(0, True)
+        text = mod.TL.week_path(5).read_text(encoding="utf-8")
+        self.assertEqual(text.count("- [x] W05-01"), 1)
+
+    def test_toggle_failure_reverts(self):
+        orig = mod.TL.write_text
+        mod.TL.write_text = lambda *a, **k: (_ for _ in ()).throw(OSError("locked"))
+        errors = []
+        orig_err = mod.messagebox.showerror
+        mod.messagebox.showerror = lambda *a, **k: errors.append(a)
+        try:
+            self.app.on_toggle(0, True)
+        finally:
+            mod.TL.write_text = orig
+            mod.messagebox.showerror = orig_err
+        self.assertFalse(self.app.task_rows[0].is_done())
+        self.assertEqual(len(errors), 1)
+
+
+class WindowStateTests(AppFixture):
+    def test_quit_saves_geometry(self):
+        saved = []
+        orig = mod.save_geometry
+        mod.save_geometry = lambda p, g: saved.append(g)
+        try:
+            self.app.save_window_state()
+        finally:
+            mod.save_geometry = orig
+        self.assertEqual(len(saved), 1)
+
+    def test_select_week_invalidates_stats(self):
+        calls = []
+        orig = mod.TL.scan_weeks
+
+        def counting():
+            calls.append(1)
+            return orig()
+
+        mod.TL.scan_weeks = counting
+        try:
+            self.app._invalidate_stats()
+            self.app.stats()          # 第一次扫描
+            self.app.select_week(5)   # 失效后 render 重扫一次
+            self.app.stats()          # 走缓存，不再扫
+        finally:
+            mod.TL.scan_weeks = orig
+        self.assertEqual(len(calls), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

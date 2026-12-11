@@ -40,6 +40,8 @@ FONT_H = ("Microsoft YaHei UI", 15)          # 右侧周标题
 FONT_NUM = ("Microsoft YaHei UI", 17, "bold")  # 统计数字
 FONT_S = ("Microsoft YaHei UI", 9)
 FONT_XS = ("Microsoft YaHei UI", 9)
+FONT_META = ("Microsoft YaHei UI", 9)
+FONT_LABEL = ("Microsoft YaHei UI", 9)
 
 TASK_LINE_RE = re.compile(r"^(\s*)- \[( |x|X)\] (.+)$")
 BOXED = re.compile(r"^(\s*)- \[( |x|X)\] (.*)$")
@@ -659,9 +661,6 @@ class App:
 
         style = ttk.Style()
         style.theme_use("clam")          # vista 主题改不动滚动条底色，clam 可以
-        style.configure("Green.Horizontal.TProgressbar", troughcolor="#ececf0",
-                        background=ACCENT, thickness=8, borderwidth=0,
-                        lightcolor=ACCENT, darkcolor=ACCENT)
         style.configure("TScrollbar", troughcolor=BG2, background=LINE,
                         borderwidth=0, arrowsize=12, relief="flat")
         style.map("TScrollbar", background=[("active", "#c7c7cc")])
@@ -775,13 +774,13 @@ class App:
             tag.pack(fill="x", padx=px(14), pady=(0, px(6)))
             self.cards[key] = (num, tag)
 
-        self.sect_goal = tk.Label(head, text="本周主线", font=FONT_XS, bg=BG2,
+        self.sect_goal = tk.Label(head, text="本周主线", font=FONT_LABEL, bg=BG2,
                                   fg=INK3, anchor="w")
         self.sect_goal.pack(fill="x", pady=(px(12), px(2)))
         self.h_main = tk.Label(head, text="", font=FONT, bg=BG2, fg=INK2,
                                anchor="w", justify="left", wraplength=620)
         self.h_main.pack(fill="x")
-        self.sect_tasks = tk.Label(head, text="任务", font=FONT_XS, bg=BG2,
+        self.sect_tasks = tk.Label(head, text="任务", font=FONT_LABEL, bg=BG2,
                                    fg=INK3, anchor="w")
         self.sect_tasks.pack(fill="x", pady=(px(10), 0))
 
@@ -826,6 +825,7 @@ class App:
         self.btn_new.pack(pady=(px(12), 0))
 
         r.bind("<Control-r>", lambda e: self.on_sync())
+        r.bind("<FocusIn>", lambda e: self._invalidate_stats(), add="+")
         r.bind("<Escape>", lambda e: self._on_quit())
         r.protocol("WM_DELETE_WINDOW", self._on_quit)
         r.bind("<Left>", lambda e: self.step(-1))
@@ -836,7 +836,7 @@ class App:
         b = tk.Button(parent, text=text,
                       font=FONT_B if primary else FONT,
                       relief="flat", bd=0, cursor="hand2",
-                      padx=16, pady=6 if primary else 5,
+                      padx=px(12), pady=px(5),
                       bg=ACCENT if primary else BG2,
                       fg="white" if primary else INK2,
                       activebackground=ACCENT_D if primary else HOVER,
@@ -936,6 +936,7 @@ class App:
         self.select_week(n)
 
     def select_week(self, n: int) -> None:
+        self._invalidate_stats()
         self.week = WeekFile(n)
         self.week_list.select(n, notify=False)
         self.render()
@@ -1119,9 +1120,19 @@ class App:
         try:
             w.set_done(idx, bool(done))
         except Exception:
+            # 写盘失败：从磁盘重载，界面回到真实状态
+            try:
+                self.week = WeekFile(w.n)
+                self.task_rows[idx].set_done(self.week.tasks[idx]["done"])
+            except Exception:
+                pass
             messagebox.showerror("写回失败", traceback.format_exc(limit=2))
             return
-        self.render()
+        if idx < len(self.task_rows):
+            self.task_rows[idx].set_done(w.tasks[idx]["done"])
+        if self._stats is not None:
+            self._stats[w.n] = {"total": w.total, "done": w.done, "file": w.path}
+        self.update_progress()
         self.refresh_row(w.n)
 
     def refresh_row(self, n: int) -> None:
@@ -1142,7 +1153,29 @@ class App:
         else:
             messagebox.showwarning("没生成", msg)
 
+    def save_window_state(self) -> None:
+        save_geometry(state_path(), self.root.geometry())
+
+    def restore_window_state(self) -> None:
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        geom = clamp_geometry(load_geometry(state_path()) or "", sw, sh,
+                              min_w=px(860), min_h=px(560))
+        if geom:
+            self.root.geometry(geom)
+            return
+        self.root.update_idletasks()
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        if w <= 1 or h <= 1:
+            w, h = px(1100), px(650)
+        self.root.geometry(
+            f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2)}")
+
     def _on_quit(self) -> None:
+        try:
+            self.save_window_state()
+        except Exception:
+            pass
         self.root.destroy()
 
     def on_sync(self) -> None:
@@ -1160,7 +1193,6 @@ class App:
         self.current_n = TL.current_week()
         self.refresh_weeks()
         self.select_week(n)
-        self._flash("已同步 · 时间表「八、实际进度」已更新")
         self._flash("已同步 · 时间表「八、实际进度」已更新")
 
     def step(self, delta: int) -> None:
@@ -1221,7 +1253,9 @@ def main() -> None:
             "Ristt.TimetableHelper.2026")
     except Exception:
         pass
+    enable_dpi_awareness()
     root = tk.Tk()
+    set_scale(compute_scale(root))
     # 窗口图标：任务栏和 Alt-Tab 都认这个，不然显示成 Tk 的羽毛
     ico = HERE / "时间表助手.ico"
     ico_tk = _ascii_icon(ico)
@@ -1243,6 +1277,10 @@ def main() -> None:
     except Exception:
         messagebox.showerror("启动失败", traceback.format_exc())
         raise
+    try:
+        app.restore_window_state()
+    except Exception:
+        pass
     root.mainloop()
 
 
