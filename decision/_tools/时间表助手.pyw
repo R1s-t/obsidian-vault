@@ -379,6 +379,203 @@ class ThinBar(tk.Canvas):
             self._bar(0, min(w, filled), self.color)
 
 
+class WeekRow(tk.Frame):
+    """左栏的一行周。选中 / hover / 今日 / 未建 是互相独立的三个维度。"""
+
+    def __init__(self, parent, n: int, date_text: str, progress_text: str,
+                 state: str, on_click):
+        super().__init__(parent, bg=BG, height=px(TOK["row_week"]), cursor="hand2")
+        self.pack_propagate(False)
+        self.n = n
+        self.progress_text = progress_text
+        self._state = state
+        self._selected = False
+        self._hover = False
+
+        self.bar = tk.Frame(self, width=px(3), bg=BG)
+        self.bar.pack(side="left", fill="y")
+        self.dot = tk.Label(self, text="●" if state == "current" else "",
+                            font=FONT_XS, bg=BG, fg=ACCENT, width=1)
+        self.dot.pack(side="left", padx=(px(6), 0))
+        self.w = tk.Label(self, text=f"W{n:02d}", font=FONT_S, bg=BG,
+                          fg=INK, width=4, anchor="w")
+        self.w.pack(side="left")
+        self.d = tk.Label(self, text=date_text, font=FONT_XS, bg=BG,
+                          fg=INK3, anchor="w")
+        self.d.pack(side="left", fill="x", expand=True)
+        self.p = tk.Label(self, text=progress_text, font=FONT_XS, bg=BG,
+                          fg=INK2, width=6, anchor="e")
+        self.p.pack(side="right", padx=(0, px(8)))
+
+        for w in (self, self.bar, self.dot, self.w, self.d, self.p):
+            w.bind("<Button-1>", lambda e, n=n: on_click(n), add="+")
+            w.bind("<Enter>", self._enter, add="+")
+            w.bind("<Leave>", self._leave, add="+")
+        self._apply()
+
+    def _enter(self, _e=None) -> None:
+        self._hover = True
+        self._apply()
+
+    def _leave(self, _e=None) -> None:
+        self._hover = False
+        self._apply()
+
+    def _apply(self) -> None:
+        bg = CUR_BG if self._selected else (HOVER if self._hover else BG)
+        self.configure(bg=bg)
+        for w in (self.dot, self.w, self.d, self.p):
+            w.configure(bg=bg)
+        self.bar.configure(bg=ACCENT if self._selected else bg)
+        if self._state == "none":
+            self.w.configure(fg=INK3)
+            self.p.configure(fg=INK3)
+        else:
+            self.w.configure(fg=INK)
+            self.p.configure(fg=ACCENT if self._selected else INK2)
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+        self.dot.configure(text="●" if state == "current" else "")
+        self._apply()
+
+    def set_progress(self, text: str) -> None:
+        self.progress_text = text
+        self.p.configure(text=text)
+
+    def is_selected(self) -> bool:
+        return self._selected
+
+    def set_selected(self, flag: bool) -> None:
+        flag = bool(flag)
+        if flag == self._selected:
+            return
+        self._selected = flag
+        self._apply()
+
+
+class WeekList(tk.Frame):
+    """31 周的自绘列表：轮子、上下键、点击选中。"""
+
+    def __init__(self, parent, on_select):
+        super().__init__(parent, bg=BG)
+        self.on_select = on_select
+        self.rows: dict[int, WeekRow] = {}
+        self._selected: int | None = None
+        self._sb_visible = False
+
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, bd=0)
+        self.sb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.sb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bg=BG)
+        self._win = self.canvas.create_window((0, 0), window=self.inner,
+                                              anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self._sync())
+        self.canvas.bind("<Configure>", self._on_resize)
+        self.canvas.bind("<Up>", lambda e: self._move(-1))
+        self.canvas.bind("<Down>", lambda e: self._move(1))
+        self.canvas.focus_set()
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.canvas.bind_all(seq, self._on_wheel, add="+")
+
+    @property
+    def selected(self):
+        return self._selected
+
+    def _on_resize(self, e) -> None:
+        self.canvas.itemconfigure(self._win, width=e.width)
+        self._sync()
+
+    def _sync(self) -> None:
+        if not self.canvas.winfo_exists():
+            return
+        h = self.inner.winfo_reqheight()
+        have = self.canvas.winfo_height()
+        taller = h > have
+        if taller != self._sb_visible:
+            self._sb_visible = taller
+            if taller:
+                self.sb.pack(side="right", fill="y")
+            else:
+                self.sb.pack_forget()
+                self.canvas.yview_moveto(0)
+        self.canvas.configure(scrollregion=(0, 0, self.canvas.winfo_width(),
+                                            max(h, have)))
+
+    def _on_wheel(self, e) -> None:
+        x, y = self.winfo_pointerxy()
+        cx, cy = self.canvas.winfo_rootx(), self.canvas.winfo_rooty()
+        if not (cx <= x < cx + self.canvas.winfo_width()
+                and cy <= y < cy + self.canvas.winfo_height()):
+            return
+        if getattr(e, "num", None) in (4, 5):
+            step = -3 if e.num == 4 else 3
+        else:
+            step = -3 if e.delta > 0 else 3
+        self.canvas.yview_scroll(step, "units")
+
+    def set_weeks(self, weeks: dict, stats: dict, current) -> None:
+        for row in self.rows.values():
+            row.destroy()
+        self.rows.clear()
+        self._selected = None
+        for n in range(1, TL.TOTAL_WEEKS + 1):
+            info = weeks.get(n, {})
+            st = stats.get(n)
+            if st:
+                progress = f"{st['done']}/{st['total']}"
+                state = "current" if n == current else "normal"
+            else:
+                progress = "—"
+                state = "none"
+            row = WeekRow(self.inner, n, info.get("date", ""), progress,
+                          state, self._click)
+            row.pack(fill="x")
+            self.rows[n] = row
+        if current in self.rows:
+            self.select(current, notify=False)
+        self.after_idle(self._sync)
+
+    def select(self, n: int, notify: bool = True) -> None:
+        if n not in self.rows or self._selected == n:
+            return
+        if self._selected in self.rows:
+            self.rows[self._selected].set_selected(False)
+        self._selected = n
+        self.rows[n].set_selected(True)
+        self.see(n)
+        if notify:
+            self.on_select(n)
+
+    def update_row(self, n: int, done: int, total: int) -> None:
+        row = self.rows.get(n)
+        if row:
+            row.set_progress(f"{done}/{total}" if total else "0/0")
+
+    def see(self, n: int) -> None:
+        row = self.rows.get(n)
+        if not row or not self.canvas.winfo_exists():
+            return
+        self.canvas.update_idletasks()
+        total_h = self.inner.winfo_height() or 1
+        top = self.canvas.canvasy(0)
+        view = self.canvas.winfo_height()
+        y = row.winfo_y()
+        rh = row.winfo_height()
+        if y < top:
+            self.canvas.yview_moveto(y / total_h)
+        elif y + rh > top + view:
+            self.canvas.yview_moveto(max(0, (y + rh - view) / total_h))
+
+    def _click(self, n: int) -> None:
+        self.select(n)
+
+    def _move(self, delta: int) -> None:
+        base = self._selected or 1
+        self.select(min(max(base + delta, 1), TL.TOTAL_WEEKS))
+
+
 # ------------------------------------------------------------------ 界面层
 
 class App:
@@ -399,17 +596,7 @@ class App:
         r.configure(bg=BG)
 
         style = ttk.Style()
-        style.theme_use("clam")          # vista 主题改不动 Treeview 底色，clam 可以
-        style.configure("Treeview", font=FONT, rowheight=31,
-                        background=BG2, fieldbackground=BG2,
-                        borderwidth=0, relief="flat")
-        style.map("Treeview",
-                  background=[("selected", ACCENT_BG)],
-                  foreground=[("selected", INK)])
-        style.configure("Treeview.Heading", font=FONT_S, background=BG2,
-                        foreground=INK3, relief="flat", borderwidth=0, padding=(8, 8))
-        style.map("Treeview.Heading", background=[("active", BG2)])
-        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.theme_use("clam")          # vista 主题改不动滚动条底色，clam 可以
         style.configure("Green.Horizontal.TProgressbar", troughcolor="#ececf0",
                         background=ACCENT, thickness=8, borderwidth=0,
                         lightcolor=ACCENT, darkcolor=ACCENT)
@@ -480,33 +667,8 @@ class App:
                                anchor="w", justify="left", wraplength=292)
         self.h_next.pack(fill="x", pady=(3, 0))
 
-        lcard = tk.Frame(left, bg=BG2)
-        lcard.pack(fill="both", expand=True)
-
-        cols = ("w", "d", "p")
-        lwrap = tk.Frame(lcard, bg=BG2)
-        lwrap.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(lwrap, columns=cols, show="headings", height=18)
-        self.tsb = ttk.Scrollbar(lwrap, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=self.tsb.set)
-        self.tree.heading("w", text="周")
-        self.tree.heading("d", text="日期")
-        self.tree.heading("p", text="完成")
-        self.tree.column("w", width=56, anchor="w")
-        self.tree.column("d", width=130, anchor="w")
-        self.tree.column("p", width=84, anchor="center")
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tsb.pack(side="right", fill="y")
-        self.tree.tag_configure("cur", background=CUR_BG, foreground=INK)
-        self.tree.tag_configure("none", foreground=INK3)
-        self.tree.tag_configure("done", foreground=ACCENT)
-        # 左侧列表的滚轮：31 行在小窗口装不下，得能滚
-        self.tree.bind("<MouseWheel>", self._on_tree_wheel)
-        self.tree.bind("<Button-4>", lambda e: self.tree.yview_scroll(-3, "units"))
-        self.tree.bind("<Button-5>", lambda e: self.tree.yview_scroll(3, "units"))
-        # 防重入：select_week 内部会 selection_set，若不加闸会与 on_pick 互相触发
-        self._suppress_pick = False
-        self.tree.bind("<<TreeviewSelect>>", self.on_pick)
+        self.week_list = WeekList(left, on_select=self.on_week_selected)
+        self.week_list.pack(fill="both", expand=True)
 
         # ---- 右侧
         right = tk.Frame(body, bg=BG2)
@@ -645,10 +807,6 @@ class App:
         if int(self.h_main.cget("wraplength")) != hm:
             self.h_main.configure(wraplength=hm)
 
-    def _on_tree_wheel(self, e) -> None:
-        step = -3 if e.delta > 0 else 3
-        self.tree.yview_scroll(step, "units")
-
     def _on_wheel(self, e) -> None:
         if not self._scroll_need:
             return
@@ -673,23 +831,7 @@ class App:
             self.root.destroy()
             return
         self.weeks = weeks
-        self.tree.delete(*self.tree.get_children())
-        for n in range(1, TL.TOTAL_WEEKS + 1):
-            info = weeks.get(n, {})
-            rng = info.get("date", "")
-            if n in stats:
-                t, d = stats[n]["total"], stats[n]["done"]
-                pct = f"{d}/{t}  {d / t * 100:.0f}%" if t else "0/0"
-                tags = ("cur",) if n == self.current_n else ()
-            else:
-                pct = "未建"
-                tags = ("none",)
-            self.tree.insert("", "end", iid=str(n),
-                             values=(f"W{n:02d}", rng, pct), tags=tags)
-        if self.current_n:
-            # 窗口还没 map 时 see() 会算错行高，after_idle 也未必躲得开，
-            # 用 after 再兜一次，确保列表真的滚到当前周。
-            self.root.after(400, lambda n=self.current_n: self._see_week(n))
+        self.week_list.set_weeks(weeks, stats, self.current_n)
         tc = date.today()
         d_stop = (STOP_DATE - tc).days
         d_exam = (EXAM_DATE - tc).days
@@ -704,37 +846,15 @@ class App:
         self.l_sum.config(text=f"已建 {built}/{TL.TOTAL_WEEKS} 周　·　{tot} 项　·　完成 {dn}")
 
     # ---------------- 选中某周
-    def on_pick(self, _evt=None) -> None:
-        if self._suppress_pick:
-            return
-        sel = self.tree.selection()
-        if not sel:
-            return
-        n = int(sel[0])
-        # 只有「选中的周确实换了」才重渲染；同一周重复点不做任何事。
-        # 注意不能加 `and self.week.exists`——未建的周会因此一路递归到卡死。
+    def on_week_selected(self, n: int) -> None:
         if self.week and self.week.n == n:
             return
         self.select_week(n)
 
     def select_week(self, n: int) -> None:
         self.week = WeekFile(n)
-        if self.tree.exists(str(n)):
-            self._suppress_pick = True
-            self.tree.selection_set(str(n))
-            self.tree.focus(str(n))
-            self._see_week(n)
-            self.root.after_idle(self._release_pick)
+        self.week_list.select(n, notify=False)
         self.render()
-
-    def _see_week(self, n: int) -> None:
-        """把左侧列表滚到第 n 周（`see()` 在未 map 的树上会算错行高，故单独包一层）。"""
-        if not self.tree.winfo_exists() or not self.tree.exists(str(n)):
-            return
-        self.tree.see(str(n))
-
-    def _release_pick(self) -> None:
-        self._suppress_pick = False
 
     # ---------------- 右侧渲染
     def clear_inner(self) -> None:
@@ -926,12 +1046,9 @@ class App:
 
     def refresh_row(self, n: int) -> None:
         w = self.week
-        if not w or w.n != n or not self.tree.exists(str(n)):
+        if not w or w.n != n:
             return
-        t, d = w.total, w.done
-        pct = f"{d}/{t}  {d / t * 100:.0f}%" if t else "0/0"
-        s, e = TL.week_range(n)
-        self.tree.item(str(n), values=(f"W{n:02d}", self.weeks.get(n, {}).get("date", ""), pct))
+        self.week_list.update_row(n, w.done, w.total)
 
     def on_create(self) -> None:
         if not self.week:

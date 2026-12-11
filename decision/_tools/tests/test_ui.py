@@ -59,18 +59,27 @@ class TokenTests(unittest.TestCase):
             mod.load_geometry(pathlib.Path(tempfile.gettempdir()) / "no_such_ui.json"))
 
 
+_ROOT = None
+
+
 class TkCase(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        try:
-            cls.root = tk.Tk()
-            cls.root.withdraw()
-        except tk.TclError:
-            raise unittest.SkipTest("Tk unavailable")
+    """所有 Tk 用例共用一个根窗口：反复建/销根会让 ttk 主题事件报错。"""
 
     @classmethod
-    def tearDownClass(cls):
-        cls.root.destroy()
+    def setUpClass(cls):
+        global _ROOT
+        if _ROOT is None:
+            try:
+                _ROOT = tk.Tk()
+                _ROOT.withdraw()
+            except tk.TclError:
+                raise unittest.SkipTest("Tk unavailable")
+        cls.root = _ROOT
+
+    def tearDown(self):
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.root.update_idletasks()
 
 
 class PrimitiveTests(TkCase):
@@ -101,6 +110,45 @@ class PrimitiveTests(TkCase):
         box = mod.RoundedBox(self.root, radius=mod.TOK["radius_card"])
         self.assertIsInstance(box.body, tk.Frame)
         self.assertTrue(box.winfo_exists())
+
+
+class WeekListTests(TkCase):
+    def make(self):
+        picked = []
+        wl = mod.WeekList(self.root, on_select=picked.append)
+        weeks = {n: {"date": f"12.{n:02d}-12.{n:02d}", "stage": "P0",
+                     "task": "", "milestone": ""} for n in range(1, 5)}
+        stats = {1: {"total": 2, "done": 1}, 3: {"total": 4, "done": 4}}
+        wl.set_weeks(weeks, stats, current=2)
+        wl.pack()
+        self.root.update_idletasks()
+        return wl, picked
+
+    def test_rows_created_for_every_week(self):
+        wl, _ = self.make()
+        self.assertEqual(len(wl.rows), mod.TL.TOTAL_WEEKS)
+
+    def test_unbuilt_week_shows_dash(self):
+        wl, _ = self.make()
+        self.assertEqual(wl.rows[2].progress_text, "—")
+
+    def test_select_moves_highlight_and_notifies(self):
+        wl, picked = self.make()
+        wl.select(3)
+        self.assertEqual(wl.selected, 3)
+        self.assertTrue(wl.rows[3].is_selected())
+        self.assertFalse(wl.rows[2].is_selected())
+        self.assertEqual(picked, [3])
+
+    def test_select_same_week_does_not_notify(self):
+        wl, picked = self.make()
+        wl.select(2)
+        self.assertEqual(picked, [])
+
+    def test_update_row_refreshes_text(self):
+        wl, _ = self.make()
+        wl.update_row(1, 2, 2)
+        self.assertEqual(wl.rows[1].progress_text, "2/2")
 
 
 if __name__ == "__main__":
